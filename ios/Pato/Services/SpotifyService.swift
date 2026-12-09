@@ -8,7 +8,8 @@ import PatoCore
 /// "lo que suena ahora". El token de refresco se guarda en el llavero.
 @MainActor
 final class SpotifyService: NSObject, ASWebAuthenticationPresentationContextProviding {
-    static let redirectURI = "pato://spotify-callback"
+    static let callbackScheme = Bundle.main.object(forInfoDictionaryKey: "PatoURLScheme") as? String ?? "pato"
+    static let redirectURI = "\(callbackScheme)://spotify-callback"
     private let clientID: String
     private var accessToken: String?
     private var expiresAt = Date.distantPast
@@ -50,7 +51,7 @@ final class SpotifyService: NSObject, ASWebAuthenticationPresentationContextProv
         ]
         let authURL = components.url!
         let callback: URL = try await withCheckedThrowingContinuation { continuation in
-            let session = ASWebAuthenticationSession(url: authURL, callbackURLScheme: "pato") { url, error in
+            let session = ASWebAuthenticationSession(url: authURL, callbackURLScheme: Self.callbackScheme) { url, error in
                 if let url {
                     continuation.resume(returning: url)
                 } else {
@@ -155,7 +156,7 @@ private extension Data {
 }
 
 enum Keychain {
-    private static let service = "com.keyless.pato"
+    private static let service = Bundle.main.bundleIdentifier ?? "com.keyless.pato.dev"
 
     static func save(_ value: String, for key: String) {
         delete(key)

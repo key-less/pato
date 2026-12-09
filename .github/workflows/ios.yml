@@ -37,8 +37,16 @@ jobs:
           set -o pipefail
           xcodebuild build \
             -project Pato.xcodeproj \
-            -scheme Pato \
+            -scheme Pato -configuration Release \
             -destination 'generic/platform=iOS Simulator' \
             -skipPackagePluginValidation \
             -quiet \
             CODE_SIGNING_ALLOWED=NO
+      - name: Probar recordatorios en iPhone
+        working-directory: ios
+        run: |
+          device=$(xcrun simctl list devices available -j | jq -r '[.devices | to_entries | reverse[] | .value[] | select(.name | startswith("iPhone"))][0].udid')
+          test -n "$device" && test "$device" != null
+          xcodebuild test -project Pato.xcodeproj -scheme Pato \
+            -destination "platform=iOS Simulator,id=$device" \
+            -parallel-testing-enabled NO -skipPackagePluginValidation -quiet CODE_SIGNING_ALLOWED=NO

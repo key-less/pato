@@ -12,6 +12,7 @@ struct PatoApp: App {
                 .fontDesign(.rounded)
                 .tint(Palette.coral)
                 .preferredColorScheme(.light)
+                .onOpenURL { model.receiveInvite($0) }
                 .onChange(of: scenePhase, initial: true) { _, phase in
                     switch phase {
                     case .active:
@@ -31,8 +32,23 @@ struct RootView: View {
 
     var body: some View {
         Group {
-            if model.local.onboarded {
-                MainTabs()
+            if model.hasBackend && (model.signedInEmail == nil || model.pendingInvite != nil ||
+                                    (!model.local.onboarded && !model.local.finishedPairingFlow)) {
+                NavigationStack {
+                    Form {
+                        PairingSection()
+                        if model.signedInEmail != nil && !model.local.onboarded {
+                            Button(model.isPaired ? "Continuar" : "Vincular más tarde") {
+                                model.finishPairingFlow()
+                            }
+                        }
+                    }
+                    .scrollContentBackground(.hidden)
+                    .background(Palette.cream)
+                    .navigationTitle("Bienvenido a Pato")
+                }
+            } else if model.local.onboarded {
+                MainTabs().id(model.local.myProfileID)
             } else {
                 OnboardingView()
             }
@@ -65,7 +81,7 @@ struct MainTabs: View {
 struct OnboardingView: View {
     @Environment(AppModel.self) private var model
     @State private var name = ""
-    @State private var hasDate = true
+    @State private var hasDate = false
     @State private var metSince = Date()
 
     var body: some View {

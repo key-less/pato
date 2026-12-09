@@ -101,7 +101,7 @@ struct UsView: View {
 
 // MARK: - Vinculación
 
-private struct PairingSection: View {
+struct PairingSection: View {
     @Environment(AppModel.self) private var model
     @State private var email = ""
     @State private var code = ""
@@ -118,6 +118,7 @@ private struct PairingSection: View {
                     .font(.footnote)
             } else if model.signedInEmail == nil {
                 TextField("Tu correo", text: $email)
+                    .disabled(codeSent || busy)
                     .keyboardType(.emailAddress)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
@@ -125,12 +126,16 @@ private struct PairingSection: View {
                     TextField("Código de 6 dígitos", text: $code)
                         .keyboardType(.numberPad)
                         .textContentType(.oneTimeCode)
-                    Button("Entrar") {
+                    Button("Confirmar código") {
                         run { await model.verifyLogin(email: email, code: code) }
                     }
                     .disabled(code.count < 6 || busy)
                 }
-                Button(codeSent ? "Reenviar código" : "Enviarme un código") {
+                if codeSent {
+                    Button("Usar otro correo") { codeSent = false; code = "" }
+                        .disabled(busy)
+                }
+                Button(codeSent ? "Reenviar código" : "Crear cuenta o iniciar sesión") {
                     run { codeSent = await model.sendLoginCode(email: email) || codeSent }
                 }
                 .disabled(!email.contains("@") || busy)
@@ -140,9 +145,12 @@ private struct PairingSection: View {
                     LabeledContent("Código del estanque") {
                         Text(inviteCode).font(.body.monospaced().weight(.bold)).textSelection(.enabled)
                     }
-                    if model.partnerProfile == nil {
-                        ShareLink("Invitar a mi pareja", item: "Únete a mi estanque en Pato con el código \(inviteCode)")
-                    }
+                    ShareLink("Invitar a mi pareja", item: model.inviteMessage(code: inviteCode))
+                }
+                if model.pendingInvite != nil {
+                    Button("Descartar invitación") { model.clearInvite() }
+                    Text("Sal de este estanque antes de unirte a otro.")
+                        .font(.footnote)
                 }
                 Button("Sincronizar ahora") { run { await model.syncNow() } }
                     .disabled(busy || model.isSyncing)
@@ -156,7 +164,10 @@ private struct PairingSection: View {
                     .textInputAutocapitalization(.characters)
                     .autocorrectionDisabled()
                 Button("Unirme con código") { run { await model.joinCouple(code: invite) } }
-                    .disabled(invite.count < 6 || busy)
+                    .disabled(invite.trimmingCharacters(in: .whitespacesAndNewlines).count != 6 || busy)
+                if model.pendingInvite != nil {
+                    Button("Descartar invitación") { model.clearInvite(); invite = "" }
+                }
                 Button("Cerrar sesión") { run { await model.signOut() } }
             }
         } header: {
@@ -166,10 +177,14 @@ private struct PairingSection: View {
                 Text("Uno crea el estanque y comparte el código; el otro se une con ese código. Solo caben dos patos.")
             }
         }
+        .onChange(of: model.pendingInvite, initial: true) { _, value in
+            if let value { invite = value }
+        }
+        .disabled(busy)
         .confirmationDialog("¿Salir del estanque?", isPresented: $confirmLeave, titleVisibility: .visible) {
             Button("Salir", role: .destructive) { run { await model.leaveCouple() } }
         } message: {
-            Text("Dejarás de compartir ubicación, ánimo y recuerdos. Lo guardado en este teléfono no se borra.")
+            Text("Se cerrará el estanque para ambos y dejarán de compartir ubicación, ánimo y recuerdos. Tus recordatorios personales seguirán en este iPhone.")
         }
     }
 

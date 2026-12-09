@@ -8,3 +8,4 @@ PatoCore/.build
 .build
 DerivedData
 tools/preview.html
+Config/Secrets.dev.xcconfig

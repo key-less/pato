@@ -7,3 +7,8 @@ SUPABASE_ANON_KEY =
 SPOTIFY_CLIENT_ID =
 
 #include? "Secrets.xcconfig"
+
+PATO_ID = com.keyless.pato
+PATO_NAME = Pato
+
+PATO_URL_SCHEME = pato

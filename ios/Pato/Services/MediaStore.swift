@@ -10,6 +10,11 @@ enum MediaStore {
         return url
     }
 
+    static func archive(in folder: URL) throws {
+        cache.removeAllObjects()
+        try FileManager.default.moveItem(at: directory, to: folder.appendingPathComponent("media", isDirectory: true))
+    }
+
     static func url(for fileName: String) -> URL {
         directory.appendingPathComponent(fileName)
     }
@@ -32,7 +37,7 @@ enum MediaStore {
         guard let jpeg = resized.jpegData(compressionQuality: 0.82) else { return nil }
         let name = "\(UUID().uuidString.lowercased()).jpg"
         do {
-            try jpeg.write(to: url(for: name), options: .atomic)
+            try jpeg.write(to: url(for: name), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
             return name
         } catch {
             return nil
@@ -40,7 +45,7 @@ enum MediaStore {
     }
 
     static func write(_ data: Data, fileName: String) {
-        try? data.write(to: url(for: fileName), options: .atomic)
+        try? data.write(to: url(for: fileName), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
     }
 
     static func data(for fileName: String) -> Data? {

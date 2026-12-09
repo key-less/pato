@@ -32,8 +32,8 @@ final class Backend {
         _ = try await client.auth.verifyOTP(email: email, token: code, type: .email)
     }
 
-    func signOut() async {
-        try? await client.auth.signOut()
+    func signOut() async throws {
+        try await client.auth.signOut(scope: .local)
     }
 
     // MARK: Pareja

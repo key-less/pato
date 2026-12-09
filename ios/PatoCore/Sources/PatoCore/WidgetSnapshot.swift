@@ -2,7 +2,7 @@ import Foundation
 
 /// Lo que la app deja en el App Group para que los widgets lo dibujen.
 public struct WidgetSnapshot: Codable, Equatable, Sendable {
-    public static let appGroup = "group.com.keyless.pato"
+    public static let appGroup = Bundle.main.object(forInfoDictionaryKey: "PatoGroup") as? String ?? "group.com.keyless.pato.dev"
     public static let defaultsKey = "widget.snapshot"
 
     public var myName: String

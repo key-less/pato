@@ -2,10 +2,15 @@ import Foundation
 import CoreLocation
 import Observation
 import WidgetKit
+import UserNotifications
 import PatoCore
 
 /// Estado local que no se comparte tal cual con la pareja.
 struct LocalState: Codable {
+    var accountID: UUID?
+    var pairingFlowFinished: Bool?
+    var finishedPairingFlow: Bool { pairingFlowFinished == true }
+    var reminders: [PrivateReminder]?
     var onboarded = false
     var myProfileID = UUID()
     var cycle = CycleSettings()
@@ -27,6 +32,7 @@ final class AppModel {
     private(set) var spotifyConnected = false
     private(set) var locationStatus: CLAuthorizationStatus = .notDetermined
     var lastError: String?
+    private(set) var pendingInvite: String?
 
     @ObservationIgnored let backend = Backend.makeFromBundle()
     @ObservationIgnored let spotify = SpotifyService.makeFromBundle()
@@ -39,6 +45,12 @@ final class AppModel {
     init() {
         load()
         signedInEmail = backend?.email
+        if let accountID = local.accountID, accountID != backend?.userID {
+            resetSpace(keepingAccount: false)
+        } else if let userID = backend?.userID {
+            local.accountID = userID
+            saveToDisk()
+        }
         spotifyConnected = spotify?.isConnected ?? false
         locationStatus = location.status
         location.onLocation = { [weak self] place in
@@ -274,10 +286,36 @@ final class AppModel {
 
     // MARK: - Cuenta y pareja
 
+    private var inviteScheme: String {
+        Bundle.main.object(forInfoDictionaryKey: "PatoURLScheme") as? String ?? "pato"
+    }
+
+    func inviteMessage(code: String) -> String {
+        "Únete a mi estanque en Pato: \(inviteScheme)://join/\(code) · Código: \(code)"
+    }
+
+    func receiveInvite(_ url: URL) {
+        let code = url.lastPathComponent.uppercased()
+        guard hasBackend, url.scheme == inviteScheme, url.host == "join",
+              url.pathComponents.count == 2, code.count == 6,
+              code.utf8.allSatisfy({ (65...90).contains($0) || (50...57).contains($0) }) else { return }
+        pendingInvite = code
+    }
+
+    func clearInvite() {
+        pendingInvite = nil
+    }
+
+    func finishPairingFlow() {
+        clearInvite()
+        local.pairingFlowFinished = true
+        saveToDisk()
+    }
+
     func sendLoginCode(email: String) async -> Bool {
         guard let backend else { return false }
         do {
-            try await backend.sendCode(to: email)
+            try await backend.sendCode(to: email.trimmingCharacters(in: .whitespacesAndNewlines))
             return true
         } catch {
             lastError = "No se pudo enviar el código: \(error.localizedDescription)"
@@ -288,23 +326,32 @@ final class AppModel {
     func verifyLogin(email: String, code: String) async {
         guard let backend else { return }
         do {
-            try await backend.verify(email: email, code: code)
-            signedInEmail = backend.email
-            try await refreshCouple()
-            await syncNow()
+            try await backend.verify(email: email.trimmingCharacters(in: .whitespacesAndNewlines),
+                                     code: code.trimmingCharacters(in: .whitespacesAndNewlines))
         } catch {
             lastError = "Código incorrecto o vencido."
+            return
         }
+        if let previous = local.accountID, previous != backend.userID {
+            resetSpace(keepingAccount: false)
+        }
+        signedInEmail = backend.email
+        local.accountID = backend.userID
+        saveToDisk()
+        await syncNow()
+        startLive()
     }
 
     func signOut() async {
-        await backend?.signOut()
+        do {
+            try await backend?.signOut()
+        } catch {
+            lastError = "No se pudo cerrar sesión. Inténtalo de nuevo."
+            return
+        }
         signedInEmail = nil
-        local.coupleID = nil
-        local.inviteCode = nil
-        local.partnerPresence = nil
-        stopLive()
-        changed()
+        clearInvite()
+        resetSpace(keepingAccount: false)
     }
 
     func createCouple() async {
@@ -313,6 +360,7 @@ final class AppModel {
             try await backend.createCouple()
             try await refreshCouple()
             await syncNow()
+            startLive()
         } catch {
             lastError = "No se pudo crear el estanque: \(error.localizedDescription)"
         }
@@ -323,9 +371,11 @@ final class AppModel {
         do {
             try await backend.joinCouple(code: code.trimmingCharacters(in: .whitespacesAndNewlines))
             try await refreshCouple()
+            clearInvite()
             await syncNow()
+            startLive()
         } catch {
-            lastError = "Ese código no existe o el estanque ya tiene dos patos."
+            lastError = "El código no está disponible. Comprueba que sea correcto y que hayas salido de tu estanque anterior."
         }
     }
 
@@ -333,29 +383,81 @@ final class AppModel {
         guard let backend else { return }
         do {
             try await backend.leaveCouple()
-            local.coupleID = nil
-            local.inviteCode = nil
-            local.partnerPresence = nil
-            stopLive()
-            changed()
+            resetSpace(keepingAccount: true)
         } catch {
             lastError = "No se pudo salir del estanque."
         }
     }
 
+    private struct SavedSpace: Codable {
+        let items: ItemStore
+        let state: LocalState
+    }
+
+    private func resetSpace(keepingAccount: Bool) {
+        stopLive()
+        location.stop()
+        lastPublishedLocation = nil
+        spotify?.disconnect()
+        spotifyConnected = false
+
+        let previous = local
+        let profile = myProfile
+        if !keepingAccount {
+            let center = UNUserNotificationCenter.current()
+            let ids = (previous.reminders ?? []).map { $0.id.uuidString }
+            center.removePendingNotificationRequests(withIdentifiers: ids)
+            center.removeDeliveredNotifications(withIdentifiers: ids)
+        }
+        // Keep records outside the active space so they cannot sync to a new partner.
+        let archive = Self.folder.appendingPathComponent("archive-\(UUID())", isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(at: archive, withIntermediateDirectories: true)
+            let data = try PatoJSON.encoder.encode(SavedSpace(items: store, state: previous))
+            try data.write(to: archive.appendingPathComponent("space.json"), options: [.atomic, .completeFileProtection])
+            try MediaStore.archive(in: archive)
+        } catch {
+            lastError = "No se pudo guardar la copia local del estanque anterior."
+        }
+        store = ItemStore()
+        local = LocalState()
+        if keepingAccount {
+            local.accountID = previous.accountID
+            local.onboarded = previous.onboarded
+            local.pairingFlowFinished = previous.pairingFlowFinished
+            local.reminders = previous.reminders
+            local.periodLogs = previous.periodLogs
+            local.cycle = previous.cycle
+            local.cycle.shareLevel = .nada
+            let newProfile = PartnerProfile(id: local.myProfileID, name: profile.name)
+            if !newProfile.name.isEmpty {
+                store.put(newProfile, id: newProfile.id, kind: .profile)
+                local.myPresence.displayName = newProfile.name
+            }
+        }
+        saveToDisk()
+        refreshWidget()
+    }
+
+    func saveReminders(_ entries: [PrivateReminder]) {
+        local.reminders = entries
+        saveToDisk()
+    }
+
     private func refreshCouple() async throws {
         guard let backend else { return }
         let previous = local.coupleID
-        local.coupleID = try await backend.currentCoupleID()
-        if let coupleID = local.coupleID {
-            local.inviteCode = try await backend.inviteCode(coupleID: coupleID)
-            if previous != coupleID {
-                // Estanque nuevo: todo lo local se sube de nuevo.
-                store.markAllDirty()
-                local.uploadedMedia = []
-            }
-        } else {
-            local.inviteCode = nil
+        let identity = local.myProfileID
+        let current = try await backend.currentCoupleID()
+        guard identity == local.myProfileID, previous == local.coupleID else { return }
+        if previous != nil && previous != current { resetSpace(keepingAccount: true) }
+        local.coupleID = current
+        local.inviteCode = nil
+        saveToDisk()
+        if let current {
+            let code = try await backend.inviteCode(coupleID: current)
+            guard local.coupleID == current else { return }
+            local.inviteCode = code
         }
         saveToDisk()
     }
@@ -365,9 +467,6 @@ final class AppModel {
     /// Se llama al abrir la app y al volver a primer plano.
     func appBecameActive() async {
         refreshCycleSummary()
-        if backend != nil, signedInEmail != nil {
-            try? await refreshCouple()
-        }
         await syncNow()
         startLive()
     }
@@ -384,6 +483,10 @@ final class AppModel {
         isSyncing = true
         repeat {
             syncRequestedAgain = false
+            if signedInEmail != nil {
+                do { try await refreshCouple() }
+                catch { break }
+            }
             await syncItems()
             await refreshLive()
         } while syncRequestedAgain
@@ -397,17 +500,22 @@ final class AppModel {
             for memory in memories where !local.uploadedMedia.contains(memory.fileName) {
                 guard let data = MediaStore.data(for: memory.fileName) else { continue }
                 try await backend.uploadMedia(fileName: memory.fileName, data: data, coupleID: coupleID)
+                guard local.coupleID == coupleID else { return }
                 local.uploadedMedia.insert(memory.fileName)
             }
             // 2. Subir cambios locales.
             let pending = store.dirtyRecords
             try await backend.push(pending, coupleID: coupleID)
+            guard local.coupleID == coupleID else { return }
             store.markClean(pending)
             // 3. Traer lo de la pareja (gana la última escritura).
-            store.merge(remote: try await backend.pull(coupleID: coupleID))
+            let remote = try await backend.pull(coupleID: coupleID)
+            guard local.coupleID == coupleID else { return }
+            store.merge(remote: remote)
             // 4. Descargar fotos que aún no están en este teléfono.
             for memory in memories where !MediaStore.exists(memory.fileName) {
                 if let data = try? await backend.downloadMedia(fileName: memory.fileName, coupleID: coupleID) {
+                    guard local.coupleID == coupleID else { return }
                     MediaStore.write(data, fileName: memory.fileName)
                     local.uploadedMedia.insert(memory.fileName)
                 }
@@ -420,11 +528,14 @@ final class AppModel {
     /// Publica mi presencia y lee la de mi pareja.
     func refreshLive() async {
         if let spotify, spotifyConnected {
-            local.myPresence.nowPlaying = await spotify.nowPlaying()
+            let identity = local.myProfileID
+            let song = await spotify.nowPlaying()
+            guard identity == local.myProfileID, spotifyConnected else { return }
+            local.myPresence.nowPlaying = song
         }
         if let backend, signedInEmail != nil, let coupleID = local.coupleID {
             try? await backend.publish(local.myPresence, coupleID: coupleID)
-            if let theirs = try? await backend.partnerPresence(coupleID: coupleID) {
+            if let theirs = try? await backend.partnerPresence(coupleID: coupleID), local.coupleID == coupleID {
                 local.partnerPresence = theirs
             }
         }
@@ -443,7 +554,7 @@ final class AppModel {
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(30))
                 if Task.isCancelled { break }
-                await self?.refreshLive()
+                await self?.syncNow()
             }
         }
     }
@@ -457,7 +568,7 @@ final class AppModel {
 
     private func readPartner() async {
         guard let backend, let coupleID = local.coupleID,
-              let theirs = try? await backend.partnerPresence(coupleID: coupleID) else { return }
+              let theirs = try? await backend.partnerPresence(coupleID: coupleID), local.coupleID == coupleID else { return }
         local.partnerPresence = theirs
         saveToDisk()
         refreshWidget()
@@ -493,6 +604,12 @@ final class AppModel {
     }
 
     private func load() {
+        if let data = try? Data(contentsOf: Self.folder.appendingPathComponent("active-space.json")),
+           let saved = try? PatoJSON.decoder.decode(SavedSpace.self, from: data) {
+            store = saved.items
+            local = saved.state
+            return
+        }
         if let data = try? Data(contentsOf: Self.folder.appendingPathComponent("items.json")),
            let saved = try? PatoJSON.decoder.decode(ItemStore.self, from: data) {
             store = saved
@@ -504,11 +621,13 @@ final class AppModel {
     }
 
     private func saveToDisk() {
-        if let data = try? PatoJSON.encoder.encode(store) {
-            try? data.write(to: Self.folder.appendingPathComponent("items.json"), options: .atomic)
-        }
-        if let data = try? PatoJSON.encoder.encode(local) {
-            try? data.write(to: Self.folder.appendingPathComponent("local.json"), options: .atomic)
+        do {
+            let data = try PatoJSON.encoder.encode(SavedSpace(items: store, state: local))
+            try data.write(to: Self.folder.appendingPathComponent("active-space.json"), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            try? FileManager.default.removeItem(at: Self.folder.appendingPathComponent("items.json"))
+            try? FileManager.default.removeItem(at: Self.folder.appendingPathComponent("local.json"))
+        } catch {
+            lastError = "No se pudieron guardar los cambios en este iPhone."
         }
     }
 }
