@@ -10,6 +10,8 @@ configFiles:
   Release: Config/Pato.xcconfig
 settings:
   base:
+    PRODUCT_NAME: $(TARGET_NAME)
+    ALWAYS_SEARCH_USER_PATHS: NO
     SWIFT_VERSION: "5.0"
     MARKETING_VERSION: "2.0.0"
     CURRENT_PROJECT_VERSION: "1"

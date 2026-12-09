@@ -85,12 +85,18 @@ final class AppModel {
         store.get(CoupleInfo.self, id: CoupleInfo.recordID) ?? CoupleInfo()
     }
 
+    private var profileID: UUID { local.accountID ?? local.myProfileID }
+
     var myProfile: PartnerProfile {
-        store.get(PartnerProfile.self, id: local.myProfileID) ?? PartnerProfile(id: local.myProfileID)
+        if let saved = store.get(PartnerProfile.self, id: profileID) { return saved }
+        var profile = store.get(PartnerProfile.self, id: local.myProfileID) ?? PartnerProfile()
+        profile.id = profileID
+        return profile
     }
 
     var partnerProfile: PartnerProfile? {
-        store.all(PartnerProfile.self, kind: .profile).first { $0.id != local.myProfileID }
+        store.all(PartnerProfile.self, kind: .profile)
+            .first { $0.id != profileID && $0.id != local.myProfileID }
     }
 
     var partnerName: String {
@@ -133,7 +139,7 @@ final class AppModel {
 
     func save(profile: PartnerProfile) {
         store.put(profile, id: profile.id, kind: .profile)
-        if profile.id == local.myProfileID {
+        if profile.id == profileID {
             local.myPresence.displayName = profile.name
         }
         changed()
@@ -177,7 +183,7 @@ final class AppModel {
 
     func save(letter: Letter) {
         var copy = letter
-        if copy.authorProfileID == nil { copy.authorProfileID = local.myProfileID }
+        if copy.authorProfileID == nil { copy.authorProfileID = profileID }
         store.put(copy, id: copy.id, kind: .letter)
         changed()
     }
@@ -309,7 +315,11 @@ final class AppModel {
     func finishPairingFlow() {
         clearInvite()
         local.pairingFlowFinished = true
-        saveToDisk()
+        if !myProfile.name.isEmpty {
+            local.onboarded = true
+            local.myPresence.displayName = myProfile.name
+        }
+        changed()
     }
 
     func sendLoginCode(email: String) async -> Bool {
@@ -429,7 +439,7 @@ final class AppModel {
             local.periodLogs = previous.periodLogs
             local.cycle = previous.cycle
             local.cycle.shareLevel = .nada
-            let newProfile = PartnerProfile(id: local.myProfileID, name: profile.name)
+            let newProfile = PartnerProfile(id: profileID, name: profile.name)
             if !newProfile.name.isEmpty {
                 store.put(newProfile, id: newProfile.id, kind: .profile)
                 local.myPresence.displayName = newProfile.name
@@ -451,15 +461,21 @@ final class AppModel {
         let current = try await backend.currentCoupleID()
         guard identity == local.myProfileID, previous == local.coupleID else { return }
         if previous != nil && previous != current { resetSpace(keepingAccount: true) }
-        local.coupleID = current
-        local.inviteCode = nil
-        saveToDisk()
-        if let current {
-            let code = try await backend.inviteCode(coupleID: current)
-            guard local.coupleID == current else { return }
-            local.inviteCode = code
+        if local.coupleID != current {
+            local.coupleID = current
+            local.inviteCode = nil
+            saveToDisk()
         }
-        saveToDisk()
+        if let current {
+            let space = local.myProfileID
+            do {
+                let code = try await backend.inviteCode(coupleID: current)
+                guard space == local.myProfileID, local.coupleID == current else { return }
+                local.inviteCode = code
+            } catch {
+                // Membership was already confirmed. Updates can sync while the code is unavailable.
+            }
+        }
     }
 
     // MARK: - Sincronización
