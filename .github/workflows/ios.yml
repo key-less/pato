@@ -31,7 +31,8 @@ jobs:
       - name: Generar proyecto
         working-directory: ios
         run: xcodegen generate
-      - name: Compilar
+      - name: Compilar Release para el simulador Intel
+        timeout-minutes: 25
         working-directory: ios
         run: |
           set -o pipefail
@@ -41,19 +42,27 @@ jobs:
             -destination 'generic/platform=iOS Simulator' \
             -skipPackagePluginValidation \
             -quiet \
-            CODE_SIGNING_ALLOWED=NO
+            ARCHS=x86_64 ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO
       - name: Iniciar el iPhone de pruebas
         timeout-minutes: 5
         run: |
           device=$(xcrun simctl list devices available -j | jq -er '[.devices | to_entries | reverse[] | .value[] | select(.name | startswith("iPhone"))][0].udid')
           xcrun simctl bootstatus "$device" -b
           echo "PATO_TEST_DEVICE=$device" >> "$GITHUB_ENV"
-      - name: Probar recordatorios en iPhone
-        timeout-minutes: 12
+      - name: Compilar pruebas de interfaz
+        timeout-minutes: 25
         working-directory: ios
         run: |
-          xcodebuild test -project Pato.xcodeproj -scheme Pato \
+          xcodebuild build-for-testing -project Pato.xcodeproj -scheme Pato \
             -destination "platform=iOS Simulator,id=$PATO_TEST_DEVICE" \
             -parallel-testing-enabled NO -skipPackagePluginValidation \
+            -quiet CODE_SIGNING_ALLOWED=NO
+      - name: Probar recordatorios en iPhone
+        timeout-minutes: 8
+        working-directory: ios
+        run: |
+          xcodebuild test-without-building -project Pato.xcodeproj -scheme Pato \
+            -destination "platform=iOS Simulator,id=$PATO_TEST_DEVICE" \
+            -parallel-testing-enabled NO \
             -test-timeouts-enabled YES -default-test-execution-time-allowance 180 \
             -maximum-test-execution-time-allowance 300 CODE_SIGNING_ALLOWED=NO
