@@ -1,0 +1,68 @@
+name: iOS
+
+on:
+  push:
+    branches: [main]
+    paths: ['ios/**', '.github/workflows/ios.yml']
+  pull_request:
+    paths: ['ios/**', '.github/workflows/ios.yml']
+
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  core-tests:
+    name: PatoCore (pruebas)
+    runs-on: ubuntu-latest
+    container: swift:6.0
+    steps:
+      - uses: actions/checkout@v4
+      - name: swift test
+        run: swift test --package-path ios/PatoCore
+
+  app-build:
+    name: App + widgets (simulador)
+    runs-on: macos-26-intel
+    steps:
+      - uses: actions/checkout@v4
+      - name: Instalar XcodeGen
+        run: brew install xcodegen
+      - name: Generar proyecto
+        working-directory: ios
+        run: xcodegen generate
+      - name: Compilar Release para el simulador Intel
+        timeout-minutes: 25
+        working-directory: ios
+        run: |
+          set -o pipefail
+          xcodebuild build \
+            -project Pato.xcodeproj \
+            -scheme Pato -configuration Release \
+            -destination 'generic/platform=iOS Simulator' \
+            -skipPackagePluginValidation \
+            -quiet \
+            ARCHS=x86_64 ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO
+      - name: Iniciar el iPhone de pruebas
+        timeout-minutes: 5
+        run: |
+          device=$(xcrun simctl list devices available -j | jq -er '[.devices | to_entries | reverse[] | .value[] | select(.name | startswith("iPhone"))][0].udid')
+          xcrun simctl bootstatus "$device" -b
+          echo "PATO_TEST_DEVICE=$device" >> "$GITHUB_ENV"
+      - name: Compilar pruebas de interfaz
+        timeout-minutes: 25
+        working-directory: ios
+        run: |
+          xcodebuild build-for-testing -project Pato.xcodeproj -scheme Pato \
+            -destination "platform=iOS Simulator,id=$PATO_TEST_DEVICE" \
+            -parallel-testing-enabled NO -skipPackagePluginValidation \
+            -quiet CODE_SIGNING_ALLOWED=NO
+      - name: Probar recordatorios en iPhone
+        timeout-minutes: 8
+        working-directory: ios
+        run: |
+          xcodebuild test-without-building -project Pato.xcodeproj -scheme Pato \
+            -destination "platform=iOS Simulator,id=$PATO_TEST_DEVICE" \
+            -parallel-testing-enabled NO \
+            -test-timeouts-enabled YES -default-test-execution-time-allowance 180 \
+            -maximum-test-execution-time-allowance 300 CODE_SIGNING_ALLOWED=NO

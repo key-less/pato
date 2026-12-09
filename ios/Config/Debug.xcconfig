@@ -1,0 +1,8 @@
+PATO_ID = com.keyless.pato.dev
+PATO_NAME = Pato Dev
+SUPABASE_HOST =
+SUPABASE_ANON_KEY =
+SPOTIFY_CLIENT_ID =
+#include? "Secrets.dev.xcconfig"
+
+PATO_URL_SCHEME = pato-dev
