@@ -1,13 +1,14 @@
 -- Pato iOS: parejas, registros compartidos, presencia en vivo y fotos.
 -- Ejecuta este archivo en el SQL Editor de tu proyecto de Supabase.
 
-create extension if not exists pgcrypto;
+create schema if not exists extensions;
+create extension if not exists pgcrypto with schema extensions;
 
 -- ---------------------------------------------------------------------------
 -- Tablas
 -- ---------------------------------------------------------------------------
 
-create table if not exists public.couples (
+create table if not exists public.ios_couples (
   id uuid primary key default gen_random_uuid(),
   invite_code text not null unique,
   created_at timestamptz not null default now()
@@ -16,7 +17,7 @@ create table if not exists public.couples (
 -- Cada usuario pertenece como máximo a una pareja.
 create table if not exists public.members (
   user_id uuid primary key references auth.users (id) on delete cascade,
-  couple_id uuid not null references public.couples (id) on delete cascade,
+  couple_id uuid not null references public.ios_couples (id) on delete cascade,
   joined_at timestamptz not null default now()
 );
 create index if not exists members_couple_idx on public.members (couple_id);
@@ -25,7 +26,7 @@ create index if not exists members_couple_idx on public.members (couple_id);
 -- `payload` es el JSON que escribe la app; `updated_at` son segundos Unix
 -- del teléfono que hizo el cambio (gana la última escritura).
 create table if not exists public.items (
-  couple_id uuid not null references public.couples (id) on delete cascade,
+  couple_id uuid not null references public.ios_couples (id) on delete cascade,
   id uuid not null,
   kind text not null check (kind in ('memory', 'specialDate', 'letter', 'profile', 'couple')),
   payload jsonb not null,
@@ -37,7 +38,7 @@ create table if not exists public.items (
 -- Lo que cada persona comparte en vivo: ubicación, ánimo, música y resumen de ciclo.
 create table if not exists public.presence (
   user_id uuid primary key references auth.users (id) on delete cascade,
-  couple_id uuid not null references public.couples (id) on delete cascade,
+  couple_id uuid not null references public.ios_couples (id) on delete cascade,
   data jsonb not null,
   updated_at double precision not null
 );
@@ -71,17 +72,17 @@ begin
     raise exception 'not authenticated';
   end if;
   select c.invite_code into new_code
-    from public.couples c join public.members m on m.couple_id = c.id
+    from public.ios_couples c join public.members m on m.couple_id = c.id
     where m.user_id = auth.uid();
   if new_code is not null then
     return new_code;
   end if;
   loop
     -- 6 caracteres sin letras/números confusos (0, O, 1, I).
-    select string_agg(substr('ABCDEFGHJKLMNPQRSTUVWXYZ23456789', 1 + (get_byte(gen_random_bytes(1), 0) % 32), 1), '')
+    select string_agg(substr('ABCDEFGHJKLMNPQRSTUVWXYZ23456789', 1 + (get_byte(extensions.gen_random_bytes(1), 0) % 32), 1), '')
       into new_code from generate_series(1, 6);
     begin
-      insert into public.couples (invite_code) values (new_code) returning id into new_id;
+      insert into public.ios_couples (invite_code) values (new_code) returning id into new_id;
       exit;
     exception when unique_violation then
       -- código repetido: se intenta con otro
@@ -105,7 +106,7 @@ begin
   if auth.uid() is null then
     raise exception 'not authenticated';
   end if;
-  select id into target from public.couples where invite_code = upper(trim(invite)) for update;
+  select id into target from public.ios_couples where invite_code = upper(trim(invite)) for update;
   if target is null then
     raise exception 'invalid invite code';
   end if;
@@ -148,13 +149,13 @@ grant execute on function public.leave_couple() to authenticated;
 -- Seguridad a nivel de fila: solo los dos miembros de la pareja ven sus datos
 -- ---------------------------------------------------------------------------
 
-alter table public.couples enable row level security;
+alter table public.ios_couples enable row level security;
 alter table public.members enable row level security;
 alter table public.items enable row level security;
 alter table public.presence enable row level security;
 
-drop policy if exists couples_select on public.couples;
-create policy couples_select on public.couples for select to authenticated
+drop policy if exists ios_couples_select on public.ios_couples;
+create policy ios_couples_select on public.ios_couples for select to authenticated
   using (id = public.my_couple_id());
 
 drop policy if exists members_select on public.members;
@@ -215,3 +216,7 @@ create policy media_update on storage.objects for update to authenticated
 drop policy if exists media_delete on storage.objects;
 create policy media_delete on storage.objects for delete to authenticated
   using (bucket_id = 'media' and (storage.foldername(name))[1] = public.my_couple_id()::text);
+
+grant select on public.ios_couples, public.members to authenticated;
+grant select, insert, update, delete on public.items to authenticated;
+grant select, insert, update on public.presence to authenticated;

@@ -12,7 +12,7 @@ struct HomeView: View {
                 riverCard
                 partnerCard
                 nextDateCard
-                NavigationLink { ReminderList() } label: { Label("Que no se nos olvide", systemImage: "bell") }.buttonStyle(.bordered)
+                NavigationLink { ReminderList() } label: { Label("Que no se nos olvide", systemImage: "bell") }.buttonStyle(.bordered).accessibilityIdentifier("open-reminders")
             }
             .toolbar(.hidden, for: .navigationBar)
             .refreshable { await model.syncNow() }

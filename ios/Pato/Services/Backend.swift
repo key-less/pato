@@ -57,9 +57,10 @@ final class Backend {
     }
 
     func inviteCode(coupleID: UUID) async throws -> String? {
-        let rows: [CoupleRow] = try await client.from("couples")
+        let rows: [CoupleRow] = try await client.from("ios_couples")
             .select("invite_code")
             .eq("id", value: coupleID.uuidString)
+            .eq("invite_claimed", value: false)
             .execute()
             .value
         return rows.first?.invite_code

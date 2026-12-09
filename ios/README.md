@@ -61,3 +61,13 @@ node ios/tools/generate-ducks.mjs
 ```
 
 Edita `ios/tools/generate-ducks.mjs` para agregar estados de ánimo o accesorios; el script reescribe `Assets.xcassets/Ducks`. `render-preview.mjs` (requiere Playwright) regenera la hoja de vista previa y el icono de la app.
+
+### Entornos de iPhone
+
+Debug instala Pato Dev con el identificador com.keyless.pato.dev. Funciona sin red hasta configurar SUPABASE_HOST y SUPABASE_ANON_KEY en Config/Secrets.dev.xcconfig con un proyecto de desarrollo independiente. Release conserva Config/Secrets.xcconfig. Registra también el grupo group.com.keyless.pato.dev para la app de desarrollo y sus widgets.
+
+Antes de distribuir, prueba con dos cuentas de ensayo. Crea un recordatorio y comprueba que su título no aparece en el aviso ni en la otra cuenta. Sal del estanque durante una descarga, vincula otra pareja y verifica que el álbum y los widgets no recuperan contenido anterior. El archivo local protegido de la sesión anterior no tiene interfaz de recuperación todavía.
+
+Al entrar con correo, la persona puede crear el estanque, compartir el enlace de Pato o introducir el código de su pareja. El enlace abre la app instalada y el código también se puede copiar a mano. El correo de Supabase debe incluir el código `{{ .Token }}`.
+
+Si una persona sale, se cierra el estanque y se revoca el acceso para ambos. Los recordatorios personales permanecen en el dispositivo al salir del estanque. Los widgets se limpian cuando Pato detecta el cambio y se refrescan según la programación de iOS.

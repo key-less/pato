@@ -64,6 +64,7 @@ struct RiverWidgetView: View {
                     .lineLimit(1)
             }
         }
+        .privacySensitive()
         .containerBackground(Palette.cream, for: .widget)
     }
 }
@@ -103,6 +104,7 @@ struct DaysWidgetView: View {
                     .multilineTextAlignment(.center)
             }
         }
+        .privacySensitive()
         .containerBackground(Palette.cream, for: .widget)
     }
 }

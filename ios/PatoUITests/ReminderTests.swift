@@ -32,7 +32,7 @@ final class ReminderTests: XCTestCase {
     }
 
     private func openReminders(in app: XCUIApplication) {
-        let reminders = app.buttons["Que no se nos olvide"]
+        let reminders = app.descendants(matching: .any)["open-reminders"]
         XCTAssertTrue(reminders.waitForExistence(timeout: 10))
         if !reminders.isHittable { app.swipeUp() }
         reminders.tap()
