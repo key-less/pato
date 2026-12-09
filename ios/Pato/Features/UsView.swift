@@ -110,6 +110,11 @@ struct PairingSection: View {
     @State private var busy = false
     @State private var confirmLeave = false
 
+    private var loginCode: String { code.filter { !$0.isWhitespace } }
+    private var validLoginCode: Bool {
+        (6...10).contains(loginCode.count) && loginCode.allSatisfy { $0.isASCII && $0.isNumber }
+    }
+
     var body: some View {
         Section {
             if !model.hasBackend {
@@ -123,13 +128,13 @@ struct PairingSection: View {
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                 if codeSent {
-                    TextField("Código de 6 dígitos", text: $code)
+                    TextField("Código del correo", text: $code)
                         .keyboardType(.numberPad)
                         .textContentType(.oneTimeCode)
                     Button("Confirmar código") {
-                        run { await model.verifyLogin(email: email, code: code) }
+                        run { await model.verifyLogin(email: email, code: loginCode) }
                     }
-                    .disabled(code.count < 6 || busy)
+                    .disabled(!validLoginCode || busy)
                 }
                 if codeSent {
                     Button("Usar otro correo") { codeSent = false; code = "" }
