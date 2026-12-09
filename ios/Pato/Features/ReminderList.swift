@@ -1,11 +1,5 @@
 import SwiftUI
-import UserNotifications
-
-struct PrivateReminder: Codable, Identifiable {
-    var id = UUID()
-    let title: String
-    let date: Date
-}
+import PatoCore
 
 struct ReminderList: View {
     @Environment(AppModel.self) private var model
@@ -35,10 +29,7 @@ struct ReminderList: View {
                         }
                         Spacer()
                         Button("Completar") {
-                            let center = UNUserNotificationCenter.current()
-                            center.removePendingNotificationRequests(withIdentifiers: [entry.id.uuidString])
-                            center.removeDeliveredNotifications(withIdentifiers: [entry.id.uuidString])
-                            model.saveReminders(entries.filter { $0.id != entry.id })
+                            model.completeReminder(entry)
                         }
                     }
                 }
@@ -53,25 +44,8 @@ struct ReminderList: View {
         busy = true
         defer { busy = false }
         let item = PrivateReminder(title: trimmed, date: date)
-        let owner = model.local.myProfileID
         model.saveReminders((entries + [item]).sorted { $0.date < $1.date })
         title = ""
-        warning = true
-        let center = UNUserNotificationCenter.current()
-        do {
-            guard try await center.requestAuthorization(options: [.alert, .sound]),
-                  owner == model.local.myProfileID, entries.contains(where: { $0.id == item.id }),
-                  item.date > .now else { return }
-            let content = UNMutableNotificationContent()
-            content.title = "Pato"
-            content.body = "Tienes un recordatorio pendiente."
-            content.sound = .default
-            let trigger = UNTimeIntervalNotificationTrigger(timeInterval: max(1, item.date.timeIntervalSinceNow), repeats: false)
-            try await center.add(UNNotificationRequest(identifier: item.id.uuidString, content: content, trigger: trigger))
-            if owner != model.local.myProfileID || !entries.contains(where: { $0.id == item.id }) {
-                center.removePendingNotificationRequests(withIdentifiers: [item.id.uuidString])
-            }
-            warning = false
-        } catch { warning = true }
+        warning = !(await model.scheduleReminder(item, askingPermission: true))
     }
 }

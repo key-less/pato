@@ -81,22 +81,45 @@ final class Backend {
     // MARK: Registros compartidos
 
     private struct ItemRow: Codable {
-        let couple_id: UUID
         let id: UUID
         let kind: String
         let payload: AnyJSON
         let updated_at: Double
         let deleted: Bool
+        let revision: Int64?
+
+        func record() throws -> SyncRecord {
+            guard let itemKind = ItemKind(rawValue: kind) else {
+                throw CocoaError(.coderReadCorrupt)
+            }
+            return SyncRecord(id: id, kind: itemKind, payload: try JSONEncoder().encode(payload),
+                              updatedAt: Date(timeIntervalSince1970: updated_at), deleted: deleted,
+                              dirty: false, revision: revision)
+        }
     }
 
-    func push(_ records: [SyncRecord], coupleID: UUID) async throws {
-        guard !records.isEmpty else { return }
+    private struct ItemChanges: Encodable {
+        let space_id: UUID
+        let changes: [ItemRow]
+    }
+
+    private struct ItemResponse: Decodable {
+        let applied: Bool
+        let item: ItemRow
+    }
+
+    func push(_ records: [SyncRecord], coupleID: UUID) async throws -> [(record: SyncRecord, applied: Bool)] {
+        guard !records.isEmpty else { return [] }
         let rows = try records.map { record in
-            ItemRow(couple_id: coupleID, id: record.id, kind: record.kind.rawValue,
+            ItemRow(id: record.id, kind: record.kind.rawValue,
                     payload: try JSONDecoder().decode(AnyJSON.self, from: record.payload),
-                    updated_at: record.updatedAt.timeIntervalSince1970, deleted: record.deleted)
+                    updated_at: record.updatedAt.timeIntervalSince1970, deleted: record.deleted,
+                    revision: record.revision)
         }
-        try await client.from("items").upsert(rows).execute()
+        let response: [ItemResponse] = try await client.rpc(
+            "sync_pato_items", params: ItemChanges(space_id: coupleID, changes: rows)
+        ).execute().value
+        return try response.map { (record: try $0.item.record(), applied: $0.applied) }
     }
 
     func pull(coupleID: UUID) async throws -> [SyncRecord] {
@@ -105,11 +128,7 @@ final class Backend {
             .eq("couple_id", value: coupleID.uuidString)
             .execute()
             .value
-        return rows.compactMap { row in
-            guard let kind = ItemKind(rawValue: row.kind), let payload = try? JSONEncoder().encode(row.payload) else { return nil }
-            return SyncRecord(id: row.id, kind: kind, payload: payload,
-                              updatedAt: Date(timeIntervalSince1970: row.updated_at), deleted: row.deleted, dirty: false)
-        }
+        return rows.compactMap { try? $0.record() }
     }
 
     // MARK: Presencia

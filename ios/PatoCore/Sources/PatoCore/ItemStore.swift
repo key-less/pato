@@ -12,14 +12,16 @@ public struct SyncRecord: Codable, Identifiable, Equatable, Sendable {
     public var updatedAt: Date
     public var deleted: Bool
     public var dirty: Bool
+    public var revision: Int64?
 
-    public init(id: UUID, kind: ItemKind, payload: Data, updatedAt: Date, deleted: Bool = false, dirty: Bool = true) {
+    public init(id: UUID, kind: ItemKind, payload: Data, updatedAt: Date, deleted: Bool = false, dirty: Bool = true, revision: Int64? = nil) {
         self.id = id
         self.kind = kind
         self.payload = payload
         self.updatedAt = updatedAt
         self.deleted = deleted
         self.dirty = dirty
+        self.revision = revision
     }
 }
 
@@ -38,8 +40,7 @@ public enum PatoJSON {
 }
 
 /// Almacén local "offline first". La app funciona sin cuenta; al vincular la
-/// pareja, los registros `dirty` se suben y los remotos se fusionan
-/// (gana la última escritura).
+/// pareja, los registros `dirty` se suben con la revisión que conocía el teléfono.
 public struct ItemStore: Codable, Equatable, Sendable {
     public private(set) var records: [UUID: SyncRecord]
 
@@ -60,7 +61,8 @@ public struct ItemStore: Codable, Equatable, Sendable {
 
     public mutating func put<T: Encodable>(_ value: T, id: UUID, kind: ItemKind, now: Date = Date()) {
         guard let payload = try? PatoJSON.encoder.encode(value) else { return }
-        records[id] = SyncRecord(id: id, kind: kind, payload: payload, updatedAt: now, deleted: false, dirty: true)
+        records[id] = SyncRecord(id: id, kind: kind, payload: payload, updatedAt: now,
+                                 revision: records[id]?.revision)
     }
 
     public mutating func remove(id: UUID, now: Date = Date()) {
@@ -84,6 +86,19 @@ public struct ItemStore: Codable, Equatable, Sendable {
         }
     }
 
+    /// Applies the server response without dropping an edit made while the request was in flight.
+    public mutating func acknowledge(_ sent: SyncRecord, server: SyncRecord, applied: Bool) {
+        guard var current = records[sent.id], current.revision == sent.revision else { return }
+        if current == sent {
+            var confirmed = server
+            confirmed.dirty = false
+            records[sent.id] = confirmed
+        } else if applied {
+            current.revision = server.revision
+            records[sent.id] = current
+        }
+    }
+
     /// Vuelve a marcar todo como pendiente (al vincularse a una pareja nueva).
     public mutating func markAllDirty() {
         for key in records.keys {
@@ -96,7 +111,13 @@ public struct ItemStore: Codable, Equatable, Sendable {
     public mutating func merge(remote: [SyncRecord]) -> Bool {
         var changed = false
         for incoming in remote {
-            if let local = records[incoming.id], local.updatedAt >= incoming.updatedAt { continue }
+            if let local = records[incoming.id] {
+                if let revision = incoming.revision {
+                    if local.dirty || (local.revision ?? 0) >= revision { continue }
+                } else if local.updatedAt >= incoming.updatedAt {
+                    continue
+                }
+            }
             var copy = incoming
             copy.dirty = false
             records[incoming.id] = copy

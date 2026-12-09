@@ -71,3 +71,7 @@ Antes de distribuir, prueba con dos cuentas de ensayo. Crea un recordatorio y co
 Al entrar con correo, la persona puede crear el estanque, compartir el enlace de Pato o introducir el código de su pareja. El enlace abre la app instalada y el código también se puede copiar a mano.
 
 Si una persona sale, se cierra el estanque y se revoca el acceso para ambos. Los recordatorios personales permanecen en el dispositivo al salir del estanque. Los widgets se limpian cuando Pato detecta el cambio y se refrescan según la programación de iOS.
+
+Al volver a la misma cuenta en este iPhone, Pato recupera los recordatorios personales y los registros del ciclo. Los avisos futuros se vuelven a programar si el sistema tiene permiso. La copia personal queda fuera de la sincronización del estanque.
+
+Cada registro compartido tiene una revisión del servidor. Si el otro iPhone ya cambió la misma revisión, Pato muestra un aviso y conserva el registro vigente del estanque. Las pruebas SQL del flujo se encuentran en `supabase/tests/`.

@@ -42,11 +42,18 @@ jobs:
             -skipPackagePluginValidation \
             -quiet \
             CODE_SIGNING_ALLOWED=NO
+      - name: Iniciar el iPhone de pruebas
+        timeout-minutes: 5
+        run: |
+          device=$(xcrun simctl list devices available -j | jq -er '[.devices | to_entries | reverse[] | .value[] | select(.name | startswith("iPhone"))][0].udid')
+          xcrun simctl bootstatus "$device" -b
+          echo "PATO_TEST_DEVICE=$device" >> "$GITHUB_ENV"
       - name: Probar recordatorios en iPhone
+        timeout-minutes: 12
         working-directory: ios
         run: |
-          device=$(xcrun simctl list devices available -j | jq -r '[.devices | to_entries | reverse[] | .value[] | select(.name | startswith("iPhone"))][0].udid')
-          test -n "$device" && test "$device" != null
           xcodebuild test -project Pato.xcodeproj -scheme Pato \
-            -destination "platform=iOS Simulator,id=$device" \
-            -parallel-testing-enabled NO -skipPackagePluginValidation -quiet CODE_SIGNING_ALLOWED=NO
+            -destination "platform=iOS Simulator,id=$PATO_TEST_DEVICE" \
+            -parallel-testing-enabled NO -skipPackagePluginValidation \
+            -test-timeouts-enabled YES -default-test-execution-time-allowance 180 \
+            -maximum-test-execution-time-allowance 300 CODE_SIGNING_ALLOWED=NO

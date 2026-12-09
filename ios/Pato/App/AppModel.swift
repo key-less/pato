@@ -20,6 +20,10 @@ struct LocalState: Codable {
     var coupleID: UUID?
     var inviteCode: String?
     var uploadedMedia: Set<String> = []
+
+    var personalData: PersonalData {
+        PersonalData(reminders: reminders ?? [], cycle: cycle, periodLogs: periodLogs)
+    }
 }
 
 @MainActor
@@ -47,9 +51,9 @@ final class AppModel {
         signedInEmail = backend?.email
         if let accountID = local.accountID, accountID != backend?.userID {
             resetSpace(keepingAccount: false)
-        } else if let userID = backend?.userID {
-            local.accountID = userID
-            saveToDisk()
+        }
+        if let userID = backend?.userID {
+            activateAccount(userID)
         }
         spotifyConnected = spotify?.isConnected ?? false
         locationStatus = location.status
@@ -346,8 +350,9 @@ final class AppModel {
             resetSpace(keepingAccount: false)
         }
         signedInEmail = backend.email
-        local.accountID = backend.userID
-        saveToDisk()
+        if let userID = backend.userID {
+            activateAccount(userID)
+        }
         await syncNow()
         startLive()
     }
@@ -424,6 +429,10 @@ final class AppModel {
         let previous = local
         let profile = myProfile
         if !keepingAccount {
+            if let account = previous.accountID {
+                do { try Self.personalDataStore.save(previous.personalData, for: account) }
+                catch { lastError = "No se pudo guardar la copia de tus datos personales." }
+            }
             let center = UNUserNotificationCenter.current()
             let ids = (previous.reminders ?? []).map { $0.id.uuidString }
             center.removePendingNotificationRequests(withIdentifiers: ids)
@@ -457,6 +466,100 @@ final class AppModel {
         }
         saveToDisk()
         refreshWidget()
+    }
+
+    private static var personalDataStore: PersonalDataStore {
+        PersonalDataStore(directory: folder.appendingPathComponent("personal", isDirectory: true))
+    }
+
+    private func activateAccount(_ account: UUID) {
+        guard local.accountID != account else { return }
+        local.accountID = account
+        do {
+            var data = try Self.personalDataStore.load(for: account)
+            if data == nil, let archived = Self.archivedPersonalData(for: account) {
+                data = archived
+                try? Self.personalDataStore.save(archived, for: account)
+            }
+            if let data {
+                local.reminders = data.reminders
+                local.periodLogs = data.periodLogs
+                local.cycle = data.cycle
+                local.cycle.shareLevel = .nada
+                Task { await restoreReminderNotifications(for: account) }
+            }
+        } catch {
+            lastError = "No se pudieron recuperar tus datos personales de este iPhone."
+        }
+        saveToDisk()
+    }
+
+    private static func archivedPersonalData(for account: UUID) -> PersonalData? {
+        struct ArchivedState: Decodable { let state: LocalState }
+        let keys: Set<URLResourceKey> = [.contentModificationDateKey]
+        let folders = (try? FileManager.default.contentsOfDirectory(
+            at: folder, includingPropertiesForKeys: Array(keys), options: .skipsHiddenFiles
+        )) ?? []
+        let archives = folders.filter { $0.lastPathComponent.hasPrefix("archive-") }.sorted { one, two in
+            let first = (try? one.resourceValues(forKeys: keys))?.contentModificationDate ?? .distantPast
+            let second = (try? two.resourceValues(forKeys: keys))?.contentModificationDate ?? .distantPast
+            return first > second
+        }
+        for archive in archives {
+            guard let bytes = try? Data(contentsOf: archive.appendingPathComponent("space.json")),
+                  let saved = try? PatoJSON.decoder.decode(ArchivedState.self, from: bytes),
+                  saved.state.accountID == account else { continue }
+            return saved.state.personalData
+        }
+        return nil
+    }
+
+    private var reminderOwner: UUID { local.accountID ?? local.myProfileID }
+
+    private func restoreReminderNotifications(for account: UUID) async {
+        guard account == local.accountID else { return }
+        for reminder in local.reminders ?? [] where reminder.date > .now {
+            guard account == local.accountID else { return }
+            _ = await scheduleReminder(reminder, askingPermission: false)
+        }
+    }
+
+    func scheduleReminder(_ reminder: PrivateReminder, askingPermission: Bool) async -> Bool {
+        let center = UNUserNotificationCenter.current()
+        let owner = reminderOwner
+        do {
+            let allowed: Bool
+            if askingPermission {
+                allowed = try await center.requestAuthorization(options: [.alert, .sound])
+            } else {
+                let status = await center.notificationSettings().authorizationStatus
+                allowed = [.authorized, .provisional, .ephemeral].contains(status)
+            }
+            guard allowed, owner == reminderOwner,
+                  local.reminders?.contains(reminder) == true, reminder.date > .now else { return false }
+            let content = UNMutableNotificationContent()
+            content.title = "Pato"
+            content.body = "Tienes un recordatorio pendiente."
+            content.sound = .default
+            let trigger = UNTimeIntervalNotificationTrigger(timeInterval: max(1, reminder.date.timeIntervalSinceNow), repeats: false)
+            let id = reminder.id.uuidString
+            try await center.add(UNNotificationRequest(identifier: id, content: content, trigger: trigger))
+            guard owner == reminderOwner, local.reminders?.contains(reminder) == true else {
+                center.removePendingNotificationRequests(withIdentifiers: [id])
+                center.removeDeliveredNotifications(withIdentifiers: [id])
+                return false
+            }
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    func completeReminder(_ reminder: PrivateReminder) {
+        let center = UNUserNotificationCenter.current()
+        center.removePendingNotificationRequests(withIdentifiers: [reminder.id.uuidString])
+        center.removeDeliveredNotifications(withIdentifiers: [reminder.id.uuidString])
+        saveReminders((local.reminders ?? []).filter { $0.id != reminder.id })
     }
 
     func saveReminders(_ entries: [PrivateReminder]) {
@@ -531,10 +634,18 @@ final class AppModel {
             }
             // 2. Subir cambios locales.
             let pending = store.dirtyRecords
-            try await backend.push(pending, coupleID: coupleID)
+            let results = try await backend.push(pending, coupleID: coupleID)
             guard local.coupleID == coupleID else { return }
-            store.markClean(pending)
-            // 3. Traer lo de la pareja (gana la última escritura).
+            let sent = Dictionary(uniqueKeysWithValues: pending.map { ($0.id, $0) })
+            for result in results {
+                guard let draft = sent[result.record.id] else { continue }
+                store.acknowledge(draft, server: result.record, applied: result.applied)
+            }
+            if results.contains(where: { !$0.applied }) {
+                lastError = "Algunos datos cambiaron en el otro iPhone. Conservamos la versión del estanque. Revísala antes de volver a editar."
+            }
+            saveToDisk()
+            // 3. Traer lo de la pareja.
             let remote = try await backend.pull(coupleID: coupleID)
             guard local.coupleID == coupleID else { return }
             store.merge(remote: remote)
