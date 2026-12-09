@@ -356,9 +356,19 @@ final class AppModel {
         do {
             try await backend?.signOut()
         } catch {
-            lastError = "No se pudo cerrar sesión. Inténtalo de nuevo."
+            // Supabase removes the local session before asking the server to revoke it.
+            guard backend?.userID == nil else {
+                lastError = "No se pudo cerrar sesión. Inténtalo de nuevo."
+                return
+            }
+            clearLocalSession()
+            lastError = "Cerraste sesión en este iPhone. No pudimos confirmar el cierre con el servidor."
             return
         }
+        clearLocalSession()
+    }
+
+    private func clearLocalSession() {
         signedInEmail = nil
         clearInvite()
         resetSpace(keepingAccount: false)
