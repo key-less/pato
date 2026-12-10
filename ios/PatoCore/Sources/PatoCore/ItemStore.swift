@@ -1,7 +1,7 @@
 import Foundation
 
 public enum ItemKind: String, Codable, CaseIterable, Sendable {
-    case memory, specialDate, letter, profile, couple
+    case memory, specialDate, letter, profile, couple, sharedReminder
 }
 
 /// Sobre genérico con el que se guarda y sincroniza cualquier entidad compartida.

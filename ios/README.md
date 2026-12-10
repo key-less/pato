@@ -75,3 +75,9 @@ Si una persona sale, se cierra el estanque y se revoca el acceso para ambos. Los
 Al volver a la misma cuenta en este iPhone, Pato recupera los recordatorios personales y los registros del ciclo. Los avisos futuros se vuelven a programar si el sistema tiene permiso. La copia personal queda fuera de la sincronización del estanque.
 
 Cada registro compartido tiene una revisión del servidor. Si el otro iPhone ya cambió la misma revisión, Pato muestra un aviso y conserva el registro vigente del estanque. Las pruebas SQL del flujo se encuentran en `supabase/tests/`.
+
+### Recordatorios compartidos
+
+En **Hoy → Recordatorios → Para los dos**, cualquiera de los miembros puede crear, editar, completar o eliminar un plan. Los aniversarios conservan su hora en la zona horaria del plan. Cada persona elige en su propio iPhone si quiere recibir un aviso y con cuánto tiempo de anticipación.
+
+Los avisos se programan en el dispositivo. Cada iPhone incorpora los cambios del otro cuando sincroniza Pato. La notificación usa texto genérico. Al desvincularse, Pato retira los avisos compartidos cuando detecta el cierre del estanque. Los recordatorios personales se guardan por separado.

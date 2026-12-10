@@ -11,6 +11,7 @@ struct LocalState: Codable {
     var pairingFlowFinished: Bool?
     var finishedPairingFlow: Bool { pairingFlowFinished == true }
     var reminders: [PrivateReminder]?
+    var sharedReminderAlerts: [UUID: SharedReminderAlert]?
     var onboarded = false
     var myProfileID = UUID()
     var cycle = CycleSettings()
@@ -41,6 +42,7 @@ final class AppModel {
     @ObservationIgnored let backend = Backend.makeFromBundle()
     @ObservationIgnored let spotify = SpotifyService.makeFromBundle()
     @ObservationIgnored private let location = LocationService()
+    @ObservationIgnored private let sharedReminderNotifications = SharedReminderNotifications()
     @ObservationIgnored private var liveTask: Task<Void, Never>?
     @ObservationIgnored private var pollTask: Task<Void, Never>?
     @ObservationIgnored private var syncRequestedAgain = false
@@ -75,6 +77,14 @@ final class AppModel {
 
     var memories: [Memory] {
         store.all(Memory.self, kind: .memory).sorted { $0.date > $1.date }
+    }
+
+    var sharedReminders: [SharedReminder] {
+        guard isPaired else { return [] }
+        let now = Date()
+        return store.all(SharedReminder.self, kind: .sharedReminder).sorted {
+            ($0.occurrence(asOf: now) ?? .distantFuture) < ($1.occurrence(asOf: now) ?? .distantFuture)
+        }
     }
 
     var specialDates: [SpecialDate] {
@@ -326,26 +336,14 @@ final class AppModel {
         changed()
     }
 
-    func sendLoginCode(email: String) async -> Bool {
-        guard let backend else { return false }
-        do {
-            try await backend.sendCode(to: email.trimmingCharacters(in: .whitespacesAndNewlines))
-            return true
-        } catch {
-            lastError = "No se pudo enviar el código: \(error.localizedDescription)"
-            return false
-        }
+    func sendLoginCode(email: String) async throws {
+        guard let backend else { throw AccountAccessError.unavailable }
+        try await backend.sendCode(to: email)
     }
 
-    func verifyLogin(email: String, code: String) async {
-        guard let backend else { return }
-        do {
-            try await backend.verify(email: email.trimmingCharacters(in: .whitespacesAndNewlines),
-                                     code: code.trimmingCharacters(in: .whitespacesAndNewlines))
-        } catch {
-            lastError = "Código incorrecto o vencido."
-            return
-        }
+    func verifyLogin(email: String, code: String) async throws {
+        guard let backend else { throw AccountAccessError.unavailable }
+        try await backend.verify(email: email, code: code)
         if let previous = local.accountID, previous != backend.userID {
             resetSpace(keepingAccount: false)
         }
@@ -427,6 +425,7 @@ final class AppModel {
         spotifyConnected = false
 
         let previous = local
+        sharedReminderNotifications.cancel(ids: Set((previous.sharedReminderAlerts ?? [:]).keys))
         let profile = myProfile
         if !keepingAccount {
             if let account = previous.accountID {
@@ -466,6 +465,7 @@ final class AppModel {
         }
         saveToDisk()
         refreshWidget()
+        refreshSharedReminderAlerts()
     }
 
     private static var personalDataStore: PersonalDataStore {
@@ -567,6 +567,74 @@ final class AppModel {
         saveToDisk()
     }
 
+    func saveSharedReminder(_ reminder: SharedReminder, replacing original: SharedReminder?, in space: UUID) -> Bool {
+        guard local.coupleID == space, signedInEmail != nil else {
+            lastError = "Este estanque ya no está disponible."
+            return false
+        }
+        guard store.get(SharedReminder.self, id: reminder.id) == original else {
+            lastError = "El recordatorio cambió. Ábrelo de nuevo para ver la versión del estanque."
+            return false
+        }
+        store.put(reminder, id: reminder.id, kind: .sharedReminder)
+        refreshSharedReminderAlerts()
+        changed()
+        return true
+    }
+
+    func completeSharedReminder(_ reminder: SharedReminder, in space: UUID) {
+        guard let occurrence = reminder.occurrence() else { return }
+        var updated = reminder
+        updated.completedOccurrence = occurrence
+        if saveSharedReminder(updated, replacing: reminder, in: space) {
+            sharedReminderNotifications.cancel(ids: [reminder.id])
+            refreshSharedReminderAlerts()
+        }
+    }
+
+    func deleteSharedReminder(_ reminder: SharedReminder, in space: UUID) {
+        guard local.coupleID == space,
+              store.get(SharedReminder.self, id: reminder.id) == reminder else {
+            lastError = "El recordatorio cambió. Ábrelo de nuevo para ver la versión del estanque."
+            return
+        }
+        store.remove(id: reminder.id)
+        local.sharedReminderAlerts?.removeValue(forKey: reminder.id)
+        sharedReminderNotifications.cancel(ids: [reminder.id])
+        refreshSharedReminderAlerts()
+        changed()
+    }
+
+    func sharedReminderAlert(for reminder: UUID) -> SharedReminderAlert {
+        local.sharedReminderAlerts?[reminder] ?? .off
+    }
+
+    func setSharedReminderAlert(_ alert: SharedReminderAlert, for reminder: UUID, in space: UUID) async -> Bool {
+        guard local.coupleID == space, store.get(SharedReminder.self, id: reminder) != nil else { return false }
+        var choices = local.sharedReminderAlerts ?? [:]
+        choices[reminder] = alert == .off ? nil : alert
+        local.sharedReminderAlerts = choices
+        saveToDisk()
+        if alert == .off { sharedReminderNotifications.cancel(ids: [reminder]) }
+        refreshSharedReminderAlerts()
+        guard alert != .off else { return true }
+        let allowed = (try? await UNUserNotificationCenter.current()
+            .requestAuthorization(options: [.alert, .sound])) == true
+        guard local.coupleID == space else { return false }
+        refreshSharedReminderAlerts()
+        return allowed
+    }
+
+    private func refreshSharedReminderAlerts() {
+        let alerts = local.sharedReminderAlerts ?? [:]
+        let now = Date()
+        let planned = sharedReminders.compactMap { reminder -> (UUID, Date)? in
+            guard let alert = alerts[reminder.id], let fire = reminder.alertDate(for: alert, asOf: now) else { return nil }
+            return (reminder.id, fire)
+        }
+        sharedReminderNotifications.update(Dictionary(uniqueKeysWithValues: planned))
+    }
+
     private func refreshCouple() async throws {
         guard let backend else { return }
         let previous = local.coupleID
@@ -619,6 +687,7 @@ final class AppModel {
             await syncItems()
             await refreshLive()
         } while syncRequestedAgain
+        refreshSharedReminderAlerts()
         isSyncing = false
     }
 
@@ -649,6 +718,12 @@ final class AppModel {
             let remote = try await backend.pull(coupleID: coupleID)
             guard local.coupleID == coupleID else { return }
             store.merge(remote: remote)
+            // Revoke alerts for plans removed or completed on the other phone.
+            if let alerts = local.sharedReminderAlerts {
+                let keep = Set(sharedReminders.filter { $0.occurrence() != nil }.map(\.id))
+                sharedReminderNotifications.cancel(ids: Set(alerts.keys).subtracting(keep))
+                local.sharedReminderAlerts = alerts.filter { keep.contains($0.key) }
+            }
             // 4. Descargar fotos que aún no están en este teléfono.
             for memory in memories where !MediaStore.exists(memory.fileName) {
                 if let data = try? await backend.downloadMedia(fileName: memory.fileName, coupleID: coupleID) {

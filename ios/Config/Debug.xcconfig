@@ -6,3 +6,5 @@ SPOTIFY_CLIENT_ID =
 #include? "Secrets.dev.xcconfig"
 
 PATO_URL_SCHEME = pato-dev
+
+SWIFT_ACTIVE_COMPILATION_CONDITIONS = $(inherited) PATO_UI_TESTS
