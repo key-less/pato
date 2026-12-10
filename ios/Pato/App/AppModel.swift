@@ -336,26 +336,14 @@ final class AppModel {
         changed()
     }
 
-    func sendLoginCode(email: String) async -> Bool {
-        guard let backend else { return false }
-        do {
-            try await backend.sendCode(to: email.trimmingCharacters(in: .whitespacesAndNewlines))
-            return true
-        } catch {
-            lastError = "No se pudo enviar el código: \(error.localizedDescription)"
-            return false
-        }
+    func sendLoginCode(email: String) async throws {
+        guard let backend else { throw AccountAccessError.unavailable }
+        try await backend.sendCode(to: email)
     }
 
-    func verifyLogin(email: String, code: String) async {
-        guard let backend else { return }
-        do {
-            try await backend.verify(email: email.trimmingCharacters(in: .whitespacesAndNewlines),
-                                     code: code.trimmingCharacters(in: .whitespacesAndNewlines))
-        } catch {
-            lastError = "Código incorrecto o vencido."
-            return
-        }
+    func verifyLogin(email: String, code: String) async throws {
+        guard let backend else { throw AccountAccessError.unavailable }
+        try await backend.verify(email: email, code: code)
         if let previous = local.accountID, previous != backend.userID {
             resetSpace(keepingAccount: false)
         }

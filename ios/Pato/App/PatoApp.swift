@@ -32,31 +32,53 @@ struct RootView: View {
 
     var body: some View {
         Group {
-            if model.hasBackend && (model.signedInEmail == nil || model.pendingInvite != nil ||
-                                    (!model.local.onboarded && !model.local.finishedPairingFlow)) {
-                NavigationStack {
-                    Form {
-                        PairingSection()
-                        if model.signedInEmail != nil && !model.local.onboarded {
-                            Button(model.isPaired ? "Continuar" : "Vincular más tarde") {
-                                model.finishPairingFlow()
-                            }
-                        }
-                    }
-                    .scrollContentBackground(.hidden)
-                    .background(Palette.cream)
-                    .navigationTitle("Bienvenido a Pato")
-                }
-            } else if model.local.onboarded {
-                MainTabs().id(model.local.myProfileID)
-            } else {
-                OnboardingView()
-            }
+            content
         }
         .alert("Cuac…", isPresented: Binding(get: { model.lastError != nil }, set: { if !$0 { model.lastError = nil } })) {
             Button("Entendido", role: .cancel) {}
         } message: {
             Text(model.lastError ?? "")
+        }
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        #if PATO_UI_TESTS && targetEnvironment(simulator)
+        if ProcessInfo.processInfo.arguments.contains("--pato-test-account-access") {
+            AccountAccessView(sendCode: { _ in }, verifyCode: { _, _ in throw AccountAccessError.unavailable })
+        } else {
+            appContent
+        }
+        #else
+        appContent
+        #endif
+    }
+
+    @ViewBuilder
+    private var appContent: some View {
+        if model.hasBackend && model.signedInEmail == nil {
+            AccountAccessView(hasInvite: model.pendingInvite != nil,
+                              sendCode: { email in try await model.sendLoginCode(email: email) },
+                              verifyCode: { email, code in try await model.verifyLogin(email: email, code: code) })
+        } else if model.hasBackend && (model.pendingInvite != nil ||
+                                      (!model.local.onboarded && !model.local.finishedPairingFlow)) {
+            NavigationStack {
+                Form {
+                    PairingSection()
+                    if !model.local.onboarded {
+                        Button(model.isPaired ? "Continuar" : "Vincular más tarde") {
+                            model.finishPairingFlow()
+                        }
+                    }
+                }
+                .scrollContentBackground(.hidden)
+                .background(Palette.cream)
+                .navigationTitle("Vincular pareja")
+            }
+        } else if model.local.onboarded {
+            MainTabs().id(model.local.myProfileID)
+        } else {
+            OnboardingView()
         }
     }
 }
